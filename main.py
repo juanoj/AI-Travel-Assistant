@@ -26,7 +26,7 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
-from datetime import datetime
+from datetime import datetime, timezone
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -46,6 +46,9 @@ def get_secret(secret_name):
 # Get SerpAPI key
 SERPAPI_KEY = get_secret("SERPAPI_KEY")
 
+# Minimum hours before departure for a ticket to qualify as a bargain
+BARGAIN_MIN_HOURS_BEFORE_DEPARTURE = 4
+
 # Manually mapped IATA codes for major cities
 IATA_CODES = {
     "Miami": "MIA", "Dubai": "DXB", "New York": "JFK", "Los Angeles": "LAX",
@@ -60,6 +63,26 @@ IATA_CODES = {
 def get_iata_code(city_name):
     """Retrieve the IATA code from a predefined dictionary."""
     return IATA_CODES.get(city_name, None)
+
+def is_same_day_search(outbound_date):
+    today = datetime.now(timezone.utc).date()
+    try:
+        return datetime.strptime(outbound_date, "%Y-%m-%d").date() == today
+    except ValueError:
+        return False
+
+def is_bargain_eligible(departure_time_str):
+    """Return True if the flight departs at least BARGAIN_MIN_HOURS_BEFORE_DEPARTURE hours from now."""
+    if not departure_time_str:
+        return False
+    try:
+        # SerpAPI returns local departure time as "YYYY-MM-DD HH:MM"
+        departure_dt = datetime.strptime(departure_time_str, "%Y-%m-%d %H:%M")
+        now = datetime.now()
+        hours_until = (departure_dt - now).total_seconds() / 3600
+        return hours_until >= BARGAIN_MIN_HOURS_BEFORE_DEPARTURE
+    except ValueError:
+        return False
 
 def search_flights(departure_id, arrival_id, outbound_date, return_date=None, flight_type=1):
     """Fetches flight data from SerpAPI."""
@@ -108,11 +131,16 @@ def search_flights(departure_id, arrival_id, outbound_date, return_date=None, fl
             }
             
         for flight_option in flight_list:
+            segments = flight_option.get("flights", [])
+            departure_time = ""
+            if segments:
+                departure_time = segments[0].get("departure_airport", {}).get("time", "")
             flight_info = {
                 "airline": flight_option.get("airline", "Unknown"),
                 "price": flight_option.get("price", "N/A"),
                 "duration": flight_option.get("total_duration", ""),
-                "booking_url": flight_option.get("booking_token", "")
+                "booking_url": flight_option.get("booking_token", ""),
+                "departure_time": departure_time,
             }
             flights.append(flight_info)
         
@@ -265,19 +293,35 @@ def dialogflowwebhook(request):
                 "fulfillmentText": f"I couldn't find any flights from {departure_city} to {destination_city} for {outbound_date}. Try different dates or cities."
             })
 
+        # For same-day searches keep only flights departing >= BARGAIN_MIN_HOURS_BEFORE_DEPARTURE hours from now
+        same_day = is_same_day_search(outbound_date)
+        available_flights = flights["best_options"]
+        if same_day:
+            available_flights = [f for f in available_flights if is_bargain_eligible(f.get("departure_time", ""))]
+
+        if not available_flights:
+            return jsonify({
+                "fulfillmentText": (
+                    f"No same-day bargain flights from {departure_city} to {destination_city} "
+                    f"depart at least {BARGAIN_MIN_HOURS_BEFORE_DEPARTURE} hours from now. "
+                    f"Try searching for a future date."
+                )
+            })
+
         # Format response
-        response_text = f"I found these flights from {departure_city} to {destination_city}:\n\n"
-        
-        for i, flight in enumerate(flights["best_options"], 1):
+        bargain_header = "🏷️ Same-day bargain flights" if same_day else "flights"
+        response_text = f"I found these {bargain_header} from {departure_city} to {destination_city}:\n\n"
+
+        for i, flight in enumerate(available_flights, 1):
             # Format price with 2 decimal places
             price = float(flight['price']) if isinstance(flight['price'], (int, float, str)) else 0.0
-            
+
             # Format duration in hours and minutes
             duration_mins = int(flight['duration']) if flight['duration'] else 0
             hours = duration_mins // 60
             mins = duration_mins % 60
             duration_str = f"{hours}h {mins}m" if hours > 0 else f"{mins}m"
-            
+
             # Create Google Flights direct URL
             google_flights_url = (
                 f"https://www.google.com/travel/flights?"
@@ -288,13 +332,17 @@ def dialogflowwebhook(request):
                 google_flights_url += f"%20return%20{return_date}"
 
             # Build response for each flight option
+            bargain_label = "🏷️ Bargain!\n" if same_day else ""
+            departure_display = f"🕐 Departure: {flight['departure_time']}\n" if flight.get("departure_time") else ""
             option_text = (
                 f"Option {i}:\n"
+                f"{bargain_label}"
                 f"💰 Price: ${price:.2f}\n"
                 f"✈️ Airline: {flight['airline']}\n"
                 f"⏱️ Duration: {duration_str}\n"
+                f"{departure_display}"
             )
-            
+
             if flight_type == "round_trip":
                 option_text += (
                     f"📅 Outbound: {outbound_date}\n"
@@ -302,14 +350,14 @@ def dialogflowwebhook(request):
                 )
             else:
                 option_text += f"📅 Date: {outbound_date}\n"
-            
+
             option_text += f"🔗 Book here: {google_flights_url}\n\n"
-            
+
             response_text += option_text
 
         # Add budget comparison
         if budget > 0:
-            cheapest_price = float(flights["best_options"][0]["price"]) if flights["best_options"] else 0
+            cheapest_price = float(available_flights[0]["price"]) if available_flights else 0
             if cheapest_price <= budget:
                 response_text += f"✅ Good news! I found flights within your budget of ${budget}."
             else:
