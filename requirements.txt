@@ -1,0 +1,6 @@
+anthropic
+flask
+functions-framework
+google-auth
+google-cloud-secret-manager
+requests

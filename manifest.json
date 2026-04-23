@@ -12,25 +12,17 @@
   },
 
   "permissions": [
-    "storage", 
+    "storage",
     "activeTab",
-    "tabs",
-    "identity"
+    "tabs"
   ],
 
   "host_permissions": [
     "https://www.google.com/flights*",
     "https://www.google.com/travel/flights*",
-    "https://dialogflow.googleapis.com/*",
-    "https://us-central1-ai-travel-assistant-451501.cloudfunctions.net/*"
+    "https://us-central1-ai-travel-assistant-451501.cloudfunctions.net/*",
+    "http://localhost:5000/*"
   ],
-
-  "oauth2": {
-    "client_id": "403379416724-o93cmh0a2rpeksu4d2dqmb7it9sjqr1j.apps.googleusercontent.com",
-    "scopes": [
-      "https://www.googleapis.com/auth/dialogflow"
-    ]
-  },
 
   "content_scripts": [
     {
